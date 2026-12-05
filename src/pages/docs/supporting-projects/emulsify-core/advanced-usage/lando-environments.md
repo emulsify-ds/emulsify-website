@@ -1,7 +1,7 @@
 ---
 title: Lando Environments
 pageTitle: Lando Environments
-description: Use Lando to make your development environment portable
+description: Use Lando to run Emulsify Drupal in a portable local environment.
 ---
 
 ## Why use Lando?
@@ -20,32 +20,27 @@ description: Use Lando to make your development environment portable
 
 ### Basic Lando stack
 
-1. The `drupal10` recipe can handle most the work for us
+1. The `drupal11` recipe handles most of the work:
 
    ```yaml
-   recipe: drupal10
+   recipe: drupal11
+   config:
+     php: '8.3'
    ```
 
-2. Both NodeJS and NPM needs to be available at a project level. Using npm the emulsify cli command can also be installed. This and npm can both be made available via Lando tooling.
+2. Node.js and npm need to be available in the app server. The build steps below install them, along with the Emulsify CLI. Lando tooling then makes `node`, `npm` and `emulsify` available as `lando` commands.
 
    ```yaml
    services:
      appserver:
        build_as_root:
-         - apt-get update -qq -y && apt-get install -qq -y apt-transport-https build-essential unzip
-         - apt-get install -qq chromium
-         - apt-get update
-         - apt-get install -y ca-certificates curl gnupg
+         - apt-get update -qq -y && apt-get install -qq -y apt-transport-https build-essential unzip ca-certificates curl gnupg
+         - apt-get install -qq -y chromium
          - mkdir -p /etc/apt/keyrings
          - curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
-         - echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_20.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
-         - apt-get update
-         - apt-get install nodejs -y
-         - chown -R www-data /usr/lib/node_modules
-         - chown -R www-data /usr/bin
-         - npm install --silent -g npm@latest
+         - echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
+         - apt-get update -qq -y && apt-get install -y nodejs
          - npm install --silent -g @emulsify/cli
-   ---
    tooling:
      node:
        service: appserver
@@ -55,31 +50,62 @@ description: Use Lando to make your development environment portable
        service: appserver
    ```
 
-3. Emulsify needs port `6006` to be available for StorybookJS and port `32778` to be available for [Hot Reload](./hot-reload-drupal).
+   Emulsify Core requires Node.js 24.13.0 or newer. Run `lando node --version` after `lando start` to confirm.
 
-   By adding proxy address for browsersync.example.lndo.site and storybook.example.lndo.site that point to the ports needed, those applications can be accessible by navigating to the addresses (without the ports, like this: `http://storybook.example.lndo.site`) from outside the container services.
+   The `chromium` line installs the system libraries Chrome needs to run accessibility tests (`npm run a11y`) inside Lando. Chrome also needs the `--no-sandbox` flag in a container. Add it in your theme's `config/emulsify-core/a11y.config.js`:
 
-   Since we are using proxies instead of forwarding ports directly, multiple projects can make use of these ports simultaneously.
+   ```js
+   pa11y: {
+     chromeLaunchConfig: { args: ['--no-sandbox'] },
+   },
+   ```
+
+   If you don't run accessibility tests in Lando, you can remove the `chromium` line.
+
+3. Storybook runs on port `6006` (`npm run develop` or `npm run storybook`). If you set up [live reload for Drupal](/docs/supporting-projects/emulsify-core/advanced-usage/hot-reload-drupal) with BrowserSync, that example uses port `32778`.
+
+   Proxy addresses that point to these ports let you open Storybook and BrowserSync at addresses like `http://storybook.example.lndo.site`, with no port number. Since these are proxies and not direct port forwards, several projects can use the same ports at once.
+
+   By default, Storybook only listens on `127.0.0.1` inside the container, so the proxy can't reach it. Set `SBCONFIG_HOSTNAME` to `0.0.0.0` so Storybook listens on all of the container's interfaces.
 
    ```yaml
+   services:
+     appserver:
+       overrides:
+         environment:
+           SBCONFIG_HOSTNAME: '0.0.0.0'
    proxy:
      appserver:
        - example.lndo.site
-       - browsersync.example.lndo.site:32778
        - storybook.example.lndo.site:6006
+       - browsersync.example.lndo.site:32778
    ```
+
+   If another tool already uses ports 80 and 443, Lando moves its proxy to other ports, such as `8000` and `444`. Run `lando info` to see your URLs.
+
+   Storybook's live updates connect straight to port `6006`, not through the proxy. Through the proxy, reload the page to see your changes. To get live updates, also publish the port on your machine and use the `http://` address:
+
+   ```yaml
+   services:
+     appserver:
+       overrides:
+         ports:
+           - '127.0.0.1:6006:6006'
+   ```
+
+   Only one project can use port `6006` this way at a time. Run `lando rebuild -y` after you change `overrides`.
 
 ## Full example
 
 ### .lando.yml
 
-This example includes a full setup for Emulsify Drupal with Drupal 9 in a Lando environment.
+This example sets up Emulsify Drupal on Drupal 11 in a Lando environment. Replace `example` with your project name.
 
 ```yaml
 name: example
-recipe: drupal10
+recipe: drupal11
 config:
-  php: '8.2'
+  php: '8.3'
   via: apache
   webroot: ./web
   database: mysql
@@ -88,21 +114,22 @@ services:
     overrides:
       environment:
         DRUSH_OPTIONS_URI: 'https://example.lndo.site'
+        SBCONFIG_HOSTNAME: '0.0.0.0'
     build:
       - composer install
     build_as_root:
-      - apt update -y && apt install -y apt-transport-https build-essential unzip
-      - curl -sL https://deb.nodesource.com/setup_16.x | bash -
-      - apt-get install -y nodejs
-      - chown -R www-data /usr/lib/node_modules
-      - chown -R www-data /usr/bin
-      - npm install -g npm
-      - npm install -g @emulsify/cli
+      - apt-get update -qq -y && apt-get install -qq -y apt-transport-https build-essential unzip ca-certificates curl gnupg
+      - apt-get install -qq -y chromium
+      - mkdir -p /etc/apt/keyrings
+      - curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg
+      - echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
+      - apt-get update -qq -y && apt-get install -y nodejs
+      - npm install --silent -g @emulsify/cli
 proxy:
   appserver:
     - example.lndo.site
-    - browsersync.example.lndo.site:32778
     - storybook.example.lndo.site:6006
+    - browsersync.example.lndo.site:32778
 tooling:
   drush:
     service: appserver
@@ -117,14 +144,39 @@ tooling:
 
 ### Setup
 
-1. Run `composer create-project drupal/recommended-project my-project` See [Starting a Site Using Drupal Composer Project Templates](https://www.drupal.org/docs/develop/using-composer/starting-a-site-using-drupal-composer-project-templates) for more information on setting up a Drupal project with Composer.
-2. Add the above lando.yml file to the project
-3. Run `lando start`
-4. After it builds you can then run these commands:
+1. Create a Drupal project with Composer: `composer create-project drupal/recommended-project my-project`. See [Starting a Site Using Drupal Composer Project Templates](https://www.drupal.org/docs/develop/using-composer/starting-a-site-using-drupal-composer-project-templates) for more information.
+2. Add the `.lando.yml` file above to the project root.
+3. Run `lando start`. After it builds, you can run `lando node`, `lando npm`, `lando emulsify` and `lando drush`.
+4. Add Drush, the Emulsify parent theme and Emulsify Tools:
 
-- `lando node`
-- `lando npm`
-- `lando emulsify`
-- `lando drush`
+   ```bash
+   lando composer require drush/drush 'drupal/emulsify:^7' 'drupal/emulsify_tools:^2' --with-all-dependencies
+   ```
 
-1. Follow the [Inside a Composer-Based Drupal Instance](/docs/emulsify-drupal#inside-a-composer-based-drupal-instance) steps to complete setting up Emulsify Drupal.
+5. Install Drupal. The database settings are the `drupal11` recipe defaults:
+
+   ```bash
+   lando drush site:install standard --db-url=mysql://drupal11:drupal11@database/drupal11 --account-pass=admin -y
+   ```
+
+6. Enable Emulsify Tools, then generate and enable a child theme:
+
+   ```bash
+   lando drush en emulsify_tools -y
+   lando drush emulsify my_theme
+   lando drush theme:enable my_theme -y
+   lando drush config:set system.theme default my_theme -y
+   lando drush cr
+   ```
+
+7. Install the theme's dependencies and start development:
+
+   ```bash
+   cd web/themes/custom/my_theme
+   lando npm install
+   lando npm run develop
+   ```
+
+   Lando runs each command in the same folder inside the container. A new theme has no components yet, so the Vite build shows an error until you add a component or [install a component system](/docs/supporting-projects/emulsify-cli/emulsify-cli-usage). Storybook still starts. Open it at `http://storybook.example.lndo.site`.
+
+See [Emulsify Drupal](/docs/emulsify-drupal) for more detail on each step.
