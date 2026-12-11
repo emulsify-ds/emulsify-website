@@ -39,7 +39,7 @@ export const navigation = [
         href: '/docs/systems/ui-kit',
         children: [
           {
-            title: 'Connecting Figma to a Github repository',
+            title: 'Connecting Figma to a GitHub repository',
             href: '/docs/systems/ui-kit/connecting-figma-to-github',
           },
         ],
